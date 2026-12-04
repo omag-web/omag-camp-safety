@@ -41,6 +41,21 @@ This creates a role only the `main` branch of `omag-web/omag-camp-safety` can us
 
 You can also do this in the AWS console: **CloudFormation → Create stack → Upload a template file**, choose `deploy/github-deploy-role.yaml`, name it `ranger-camp-safety-github-deploy`, keep the defaults, and tick the IAM acknowledgment.
 
+### Deploy role guard rails
+
+The GitHub deploy role (`ranger-camp-safety-github-deploy`) can create and change the AWS roles Ranger runs as. Since the December 2026 security review:
+- It can't change itself, the GitHub sign-in or its guard rails, and it can only hand Ranger's roles to Lambda.
+- It can't touch Pip's roles, deploy role or boundary (Pip lives in the same AWS account).
+- Every role it makes for Ranger carries the `ranger-camp-safety-app-boundary` permissions boundary, which leaves out IAM.
+
+So even a compromised deploy can't make itself an administrator of OMAG's AWS account. The role still has broad access to the account (PowerUserAccess) to deploy Ranger; narrowing that is a possible next step.
+
+To turn it on (or after changing `deploy/github-deploy-role.yaml`):
+
+1. AWS console → **CloudFormation** → stack **ranger-camp-safety-github-deploy** → **Update** → **Replace current template** → **Upload a template file** → choose `deploy/github-deploy-role.yaml` → **Next**. Leave the parameters as they are (**EnforceBoundary** = `false`), click **Next** twice, tick the box about IAM resources, and **Submit**. Wait for `UPDATE_COMPLETE`.
+2. GitHub → **Actions** → **Deploy backend** → **Run workflow**. The log says "Adding permissions boundary …", and Ranger's two roles get the boundary.
+3. Back in CloudFormation, update **ranger-camp-safety-github-deploy** again with **Use current template**, set **EnforceBoundary** to `true`, and submit. From then on the deploy role can only create or change Ranger roles that carry the boundary.
+
 ## 5. First deploy
 
 **Actions → Deploy backend → Run workflow.** Fill in:
@@ -54,7 +69,7 @@ From then on, merging anything that changes `backend/` deploys automatically, af
 
 ## 6. Connect the web page
 
-Set `apiUrl` in `web/config.js` to the ApiUrl (no trailing slash), then commit and push. Until Ranger has its own address, the page is at `https://omag-web.github.io/omag-camp-safety/web/` (turn on **Settings → Pages → Deploy from branch → main** for the repo).
+Set `apiUrl` in `web/config.js` to the ApiUrl (no trailing slash), then commit and push. The API only accepts browser requests from Ranger's own address (`AllowedOrigins`, default `https://campsafety.omag.org`, plus the stack's SiteDomain), so pages copied anywhere else, including GitHub Pages, can't use it. Locally, `npm run dev` serves the page and API together and needs no entry. Each deploy sets `AllowedOrigins` from the template, so change it in `backend/template.yaml`, not in the stack.
 
 ## 7. Give Ranger its own address (campsafety.omag.org)
 
@@ -152,7 +167,7 @@ The worker is a container image with `pdftotext` (`backend/worker.Dockerfile`). 
 | **Errors** | 5+ failed requests in an hour | Read the Lambda log |
 | **Throttled** | AWS refused to run Ranger because too many requests were running at once | Usually a burst; if it repeats, ask AWS for a higher Lambda concurrency limit |
 | **Slow answers** | An answer took over 4 minutes | Ranger stops researching at about 3 minutes and answers with what it has. If this repeats, the model is slow that day |
-| **Daily limit reached** | The everyone-per-day limit was hit and members were turned away | Raise it under **Settings** if the use is real |
+| **Daily limit reached** | The everyone-per-day question limit or the daily AI spending limit (Settings, $25 by default) was hit, and members are turned away until midnight UTC | Check **Analytics** for unusual use; raise the limit under **Settings** if the use is real |
 | **Backup model in use** | The main model failed 3+ times in an hour and Ranger switched to the backup | Check the AWS Health dashboard for Bedrock. If the main model was retired, pick a new one under **Settings → AI model** |
 
 **Backup model.** If the main AI model is busy, down or retired, Ranger retries that answer with the backup model (**Settings → Backup model**, default GPT-5.6 Luna) instead of showing members an error. Choose "None" to turn this off.

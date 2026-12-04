@@ -27,7 +27,8 @@ import { matchAdmin } from './admin.mjs';
 import { areaFor, getAreas, cleanAreas, AREAS } from './permissions.mjs';
 import { refreshWebsites } from './docs.mjs';
 import { refreshPrices } from './pricing.mjs';
-import { checkRateLimit, checkDocLimit, checkAttachLimit, logTurn, logDocument, newTurnId, saveFeedback, saveContact, rememberQuestion, takeAnswer } from './store.mjs';
+import { checkRateLimit, checkDocLimit, checkAttachLimit, checkContactLimit, checkFeedbackLimit, logTurn, logDocument, newTurnId, saveFeedback, saveContact, rememberQuestion, takeAnswer, turnCost, addSpend, spentToday } from './store.mjs';
+import { metric } from './metrics.mjs';
 
 // Long interviews (one question at a time) need room: each question and answer is two messages.
 const MAX_CHAT_MESSAGES = 80;
@@ -61,7 +62,7 @@ export const handler = awslambda.streamifyResponse(async (event, stream) => {
     if (method === 'GET' && path === '/source') return await source(stream, event.queryStringParameters?.id);
     if (method === 'POST' && path === '/chat') return await chat(stream, parse(event, 600_000), ip);
     if (method === 'POST' && path === '/attach') return await attach(stream, parse(event, 5_800_000), ip);
-    if (method === 'POST' && path === '/feedback') return await feedback(stream, parse(event));
+    if (method === 'POST' && path === '/feedback') return await feedback(stream, parse(event), ip);
     if (method === 'POST' && path === '/contact') return await contact(stream, parse(event), ip);
     if (method === 'POST' && path === '/documents/docx') return await draftDoc(stream, parse(event, 400_000), ip);
     if (path.startsWith('/admin/')) {
@@ -139,6 +140,12 @@ async function chat(stream, body, ip, opts = {}) {
     if (typeof body.guidance === 'string' && body.guidance.trim()) guidance = body.guidance.slice(0, 20000);
     else if (body.useDraft !== false) guidance = (await kv.get('CONFIG', 'guidance#draft'))?.text ?? guidance;
   } else {
+    // Daily AI spending limit: a flood of expensive requests can't run up the bill.
+    const cap = cfg.settings.dailySpendLimit;
+    if (cap > 0 && (await spentToday().catch(() => 0)) >= cap) {
+      metric('SpendLimitReached'); metric('GlobalLimitReached');   // the daily-limit alarm emails OMAG
+      return json(stream, 429, { error: 'Ranger has reached its daily limit. Please try again tomorrow, or contact OMAG directly.' });
+    }
     // Answering one of Ranger's own questions doesn't use up the member's daily questions.
     const answer = await takeAnswer(conversationId, messages[messages.length - 2]?.question).catch(() => false);
     const limit = await checkRateLimit(ip, { perIp: cfg.settings.dailyLimitPerIp, global: cfg.settings.dailyLimitGlobal, answer });
@@ -174,6 +181,7 @@ async function chat(stream, body, ip, opts = {}) {
     error = e.name || 'Error';
     emit({ type: 'error', message: friendlyError(e) });
   } finally { clearInterval(ping); }
+  if (result?.usage) await addSpend(turnCost(result.usage, { in: cfg.settings.priceInputPerM, out: cfg.settings.priceOutputPerM })).catch((e) => console.error('spend log failed', e));
   try {
     await logTurn({
       conversationId, turnId, browserId, ip, city, form, question,
@@ -203,9 +211,12 @@ async function attach(stream, body, ip) {
   return json(stream, 200, r);
 }
 
-async function feedback(stream, body) {
-  const { conversationId, turnId, rating, note } = body;
+async function feedback(stream, body, ip) {
+  const { conversationId, turnId, rating } = body;
+  const note = body.note ? redact(String(body.note)).text : body.note;   // same screening as chat messages
   if (!ID.test(String(conversationId || '')) || !/^TURN#/.test(String(turnId || '')) || !['up', 'down'].includes(rating)) return json(stream, 400, { error: 'Invalid feedback' });
+  const limit = await checkFeedbackLimit(ip);
+  if (!limit.ok) return json(stream, 429, { error: limit.reason });
   const ok = await saveFeedback({ conversationId, turnId, rating, note });
   return json(stream, ok ? 200 : 404, { ok });
 }
@@ -236,6 +247,8 @@ async function contact(stream, body, ip) {
   if (digits.length < 10 || digits.length > 15) return json(stream, 400, { error: 'Please add a phone number with area code.' });
   const note = redact(body.note).text, transcript = redact(body.transcript).text;
   if (!String(note || '').trim() && !String(transcript || '').trim()) return json(stream, 400, { error: 'Add a note' });
+  const limit = await checkContactLimit(ip);
+  if (!limit.ok) return json(stream, 429, { error: limit.reason });
   await saveContact({ conversationId, name, phone, city, form, note, transcript, ip });
   return json(stream, 200, { ok: true });
 }

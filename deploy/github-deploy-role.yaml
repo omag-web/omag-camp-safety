@@ -2,8 +2,13 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Lets GitHub Actions in omag-web/omag-camp-safety deploy Ranger (the ranger-camp-safety stack) without stored AWS keys.
   GitHub proves who it is with a short-lived OpenID Connect token; only the main branch of this
-  one repository can use the role. Deploy once:
+  one repository can use the role. Deploy once (and again after changing this file):
     aws cloudformation deploy --template-file deploy/github-deploy-role.yaml --stack-name ranger-camp-safety-github-deploy --capabilities CAPABILITY_NAMED_IAM
+  Security (December 2026 review): the role can't change itself or its guard rails, can't touch Pip's
+  roles or boundary, and every role it creates for Ranger carries a permissions boundary
+  (ranger-camp-safety-app-boundary) that leaves out IAM, so a compromised deploy can't turn itself
+  into an account administrator. Turn on EnforceBoundary once Ranger's roles have the boundary
+  (docs/deploy.md, "Deploy role guard rails").
 
 Parameters:
   CreateGitHubOidcProvider:
@@ -22,14 +27,22 @@ Parameters:
     Description: >-
       The same repository as GitHub names it in newer identity tokens, with the owner and repository
       ID numbers. IDs never change, so a deleted-and-recreated repository with the same name can't
-      use this role. Optional: replace REPO_ID with the number from
-      `gh api repos/omag-web/omag-camp-safety --jq .id`. The plain name below works either way.
+      use this role. The plain name below works either way.
   AppStackName:
     Type: String
     Default: ranger-camp-safety
+  EnforceBoundary:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: >-
+      true = the deploy role can only create or change Ranger roles that carry the
+      ranger-camp-safety-app-boundary permissions boundary. Set it after one deploy has added the
+      boundary to Ranger's roles.
 
 Conditions:
   CreateProvider: !Equals [!Ref CreateGitHubOidcProvider, 'true']
+  Enforce: !Equals [!Ref EnforceBoundary, 'true']
 
 Resources:
   GitHubOidcProvider:
@@ -41,6 +54,39 @@ Resources:
       ThumbprintList:
         - 6938fd4d98bab03faadb97b34396831e3780aea1
         - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+
+  # The most any role the deploy creates for Ranger can ever do: the services Ranger uses, and no IAM.
+  # (A boundary only limits; each role still gets just its own permissions from backend/template.yaml.)
+  # Ranger's metrics go out through its logs, and AI prices come from a public web address, so
+  # neither needs anything more here.
+  AppBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: ranger-camp-safety-app-boundary
+      Description: Permissions boundary for Ranger's Lambda roles. Leaves out IAM, so they can't grant themselves more.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - dynamodb:*
+              - s3:*
+              - sns:*
+              - lambda:InvokeFunction
+              - cognito-idp:*
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+              - aws-marketplace:ViewSubscriptions
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - cloudwatch:PutMetricData
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+              - ecr:GetAuthorizationToken
+            Resource: '*'
 
   DeployRole:
     Type: AWS::IAM::Role
@@ -71,26 +117,66 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # ...and IAM only for the roles CloudFormation creates for Ranger itself.
+              # IAM only for the roles CloudFormation creates for Ranger itself. Creating a role or
+              # changing its permissions requires the boundary once EnforceBoundary is on.
+              - !If
+                - Enforce
+                - Effect: Allow
+                  Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:DetachRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
+                  Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-*
+                  Condition:
+                    StringEquals:
+                      iam:PermissionsBoundary: !Ref AppBoundary
+                - Effect: Allow
+                  Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:DetachRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
+                  Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-*
               - Effect: Allow
                 Action:
-                  - iam:CreateRole
                   - iam:DeleteRole
                   - iam:GetRole
-                  - iam:PassRole
                   - iam:TagRole
                   - iam:UntagRole
                   - iam:UpdateRole
                   - iam:UpdateAssumeRolePolicy
-                  - iam:AttachRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:PutRolePolicy
                   - iam:GetRolePolicy
-                  - iam:DeleteRolePolicy
                   - iam:ListRolePolicies
                   - iam:ListAttachedRolePolicies
                 Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-*
+              # Ranger's roles can only be handed to Lambda.
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-*
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Effect: Allow
+                Action: [iam:GetPolicy, iam:GetPolicyVersion]
+                Resource: !Ref AppBoundary
+              # Guard rails: the deploy role can't change itself, the GitHub sign-in, or the boundary,
+              # and can't take a boundary off a role. (Its name also matches ranger-camp-safety-*, hence the Deny.)
+              - Effect: Deny
+                NotAction: [iam:GetRole, iam:ListRolePolicies, iam:ListAttachedRolePolicies, iam:GetRolePolicy]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/ranger-camp-safety-github-deploy
+              - Effect: Deny
+                Action: [iam:CreatePolicyVersion, iam:DeletePolicyVersion, iam:SetDefaultPolicyVersion, iam:DeletePolicy]
+                Resource: !Ref AppBoundary
+              - Effect: Deny
+                Action: iam:DeleteRolePermissionsBoundary
+                Resource: '*'
+              - Effect: Deny
+                Action: ['iam:*OpenIDConnectProvider*']
+                Resource: '*'
+              # Pip lives in the same AWS account. Its roles, deploy role and boundary are off limits,
+              # whatever the patterns above ever become.
+              - Effect: Deny
+                Action: ['iam:*']
+                Resource:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/pip-hr-*
+                  - !Sub arn:aws:iam::${AWS::AccountId}:policy/pip-hr-*
 
 Outputs:
   RoleArn:
     Value: !GetAtt DeployRole.Arn
+  AppBoundaryArn:
+    Description: Ranger's deploy adds this boundary to Ranger's roles automatically once it exists.
+    Value: !Ref AppBoundary
