@@ -22,12 +22,24 @@ export function isModelFailure(e) {
 }
 const MAX_HISTORY = 80;   // an interview is two messages per question, so keep plenty
 const MAX_MSG_CHARS = 6000;
+// All the text one request sends as history, newest kept. Bounds what a single request can cost;
+// questions and answers that fall off are still listed in <interview_so_far>.
+const MAX_HISTORY_CHARS = 150_000;
 
 /** Validates and converts the client's [{role, text}] history into Converse messages. */
 export function toConverseMessages(history) {
   if (!Array.isArray(history) || !history.length) throw new Error('messages must be a non-empty array');
-  const msgs = history
-    .slice(-MAX_HISTORY)
+  // Newest messages first until the history text budget is used up (the newest message always stays).
+  let budget = MAX_HISTORY_CHARS;
+  const recent = history.slice(-MAX_HISTORY);
+  let start = recent.length - 1;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    budget -= Math.min(String(recent[i]?.text || '').length, MAX_MSG_CHARS);
+    if (budget < 0 && i < recent.length - 1) break;
+    start = i;
+  }
+  const msgs = recent
+    .slice(start)
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && (m.text.trim() || (m.role === 'assistant' && m.question)))
     .map((m) => ({ role: m.role, content: [
       // Files the member attached come first, each marked as the member's document (see attachments.mjs).

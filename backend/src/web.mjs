@@ -17,7 +17,15 @@ function privateV4(ip) {
 function privateIp(ip) {
   if (isIP(ip) === 4) return privateV4(ip);
   const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return privateV4(v.slice(7));
+  if (v.startsWith('::ffff:')) {
+    // IPv4-mapped addresses come in two spellings: ::ffff:127.0.0.1 and ::ffff:7f00:1 (what new URL() makes of it).
+    const rest = v.slice(7);
+    if (isIP(rest) === 4) return privateV4(rest);
+    const m = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (m) { const a = parseInt(m[1], 16), b = parseInt(m[2], 16); return privateV4(`${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`); }
+    return true;   // anything else under ::ffff: is unusual: refuse it
+  }
+  if (/^::(\d|[0-9a-f]{1,4}:)/.test(v) || v.startsWith('64:ff9b:') || v.startsWith('2002:')) return true;   // IPv4-compatible, NAT64 and 6to4 forms
   return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v);
 }
 

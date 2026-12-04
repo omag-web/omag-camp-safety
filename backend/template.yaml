@@ -7,10 +7,16 @@ Parameters:
     Type: String
     Default: us.openai.gpt-5.6-terra
     Description: Bedrock inference profile ID. Default is OpenAI GPT-5.6 Terra, US-only routing. Alternatives are us.openai.gpt-5.6-sol (strongest) and us.openai.gpt-5.6-luna (cheapest); Claude profile IDs also work.
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Permissions boundary for Ranger's Lambda roles (ranger-camp-safety-app-boundary, created by
+      deploy/github-deploy-role.yaml). The GitHub deploy fills this in once the policy exists.
   AllowedOrigins:
     Type: CommaDelimitedList
-    Default: https://omag-web.github.io,http://localhost:8787
-    Description: Web origins allowed to call the API (no trailing slash). Add Ranger's own address (e.g. https://campsafety.omag.org) when it has one.
+    Default: https://campsafety.omag.org
+    Description: Web origins allowed to call the API from a browser (no trailing slash). The site domain (SiteDomain) is added automatically. The local dev server serves the page and API from one origin, so it needs no entry.
   ContactEmail:
     Type: String
     Default: ''
@@ -54,10 +60,13 @@ Conditions:
   HasAdminEmail: !Not [!Equals [!Ref AdminEmail, '']]
   HasSite: !Not [!Equals [!Ref SiteDomain, '']]
   MfaRequired: !Equals [!Ref RequireAdminMfa, 'true']
+  HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, '']]
   HasZone: !And [!Condition HasSite, !Not [!Equals [!Ref HostedZoneId, '']]]
 
 Globals:
   Function:
+    # Caps what Ranger's function roles could ever do (no IAM), whatever their policies say.
+    PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
     Tags:
       app: ranger
 
@@ -411,7 +420,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Condition: HasContactEmail
     Properties:
-      AlarmDescription: Ranger reached its daily question limit for everyone. Members are being turned away until midnight UTC. Raise the limit in Settings if this is real use.
+      AlarmDescription: Ranger reached its daily question limit or its daily AI spending limit for everyone. Members are being turned away until midnight UTC. Raise the limit in Settings if this is real use.
       Namespace: Ranger
       MetricName: GlobalLimitReached
       Statistic: Sum

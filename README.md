@@ -41,6 +41,21 @@ Ranger is **a separate system from Pip**. It has its own repo, AWS stack (`range
 - **Logs** keep a document's title, never its text. Word downloads count as documents on the Analytics page.
 - **Sample documents:** the admin panel's **Sample documents** page holds plain Word files OMAG trusts (a good water safety plan, say). Each has a title and a short "what it covers" line. When a member asks for that kind of document, Ranger reads the sample with `get_sample` to see what a good one covers and how it's organized, then writes a fresh document for the member's camp. It never copies a sample's wording, names or numbers, and nothing needs to be marked up in the file. Only samples that are switched on are used (`backend/src/samples.mjs`).
 
+## Security
+
+- **Admin sign-in:** Cognito ID tokens are checked on the server (signature, issuer, app client, token type), and removed or turned-off admins lose access within a minute. Each admin route belongs to an access area (`permissions.mjs`), and anything unlisted is limited to admins with the Admins area.
+- **Limits:**
+  - questions per person and per day overall;
+  - an estimated AI spending limit per day (**Settings**, $25 by default);
+  - "Talk to OMAG" capped at 5 per person and 60 a day overall;
+  - ratings capped at 300 per person a day;
+  - limits on attachments and Word downloads;
+  - a 150,000-character cap on the history one request sends.
+- **Pages:** the published pages carry a Content-Security-Policy (`.github/scripts/add-csp.mjs`). Only the pages' own scripts, matched by hash, and the pinned QR-code library run. The pages can connect only to Ranger's own API, Cognito and Ranger's own upload bucket. The API accepts browser requests only from Ranger's address.
+- **Web pages OMAG adds:** fetched only from public addresses. Private, loopback, link-local and IPv4-in-IPv6 forms (mapped, NAT64, 6to4, compatible) are refused (`web.mjs`).
+- **AWS:** the GitHub deploy role has guard rails, and Ranger's Lambda roles carry a permissions boundary with no IAM (docs/deploy.md, "Deploy role guard rails"). Both buckets block public access.
+- **Tests:** `backend/test/security.test.mjs`.
+
 ## The program type
 
 Pip's "form of government" picker became the **program type**, because it decides which sections and deadlines apply and which document version a member gets. In the code and API the field is still called `form`. The keys are `camp`, `facility`, `campground` and `unsure` (see `FORMS` in `backend/src/prompt.mjs`). A sample document can have one Word file for every type (`all`) or a separate file per type, so recreational campgrounds can get their own version.

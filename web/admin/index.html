@@ -442,6 +442,7 @@ h1,h2,h3,.brand-name{font-family:'Bitter',Georgia,serif;letter-spacing:-.005em}
             <div class="grid g2" style="margin-top:10px;gap:10px">
               <div class="field"><label for="set-ip">Questions per person per day</label><input class="input" id="set-ip" type="number" min="0"><span class="hint">Answers to Ranger’s own questions (the question cards) don’t count. They have a separate allowance of 200 a day.</span></div>
               <div class="field"><label for="set-global">Questions per day, everyone</label><input class="input" id="set-global" type="number" min="0"></div>
+              <div class="field"><label for="set-spend">AI spending limit per day ($)</label><input class="input" id="set-spend" type="number" min="0" step="1"><span class="hint">Ranger stops answering members until midnight UTC (6 pm Central) once today’s estimated AI cost reaches this, and emails the alerts list. 0 turns it off.</span></div>
             </div>
             <p class="hint" style="margin:8px 0 0">The daily total is your spending ceiling. Set it to 0 to pause Ranger for everyone.</p>
             <label style="display:flex;gap:8px;align-items:flex-start;margin-top:14px;font-weight:600"><input type="checkbox" id="set-autoprice" style="margin-top:3px"> Keep token prices up to date automatically</label>
@@ -1326,7 +1327,7 @@ loaders.settings = async () => {
   const rd = settings.retentionDays; $('#set-retention-days').value = rd;
   $('#set-retention').textContent = rd % 365 === 0 ? `${rd / 365} year${rd === 365 ? '' : 's'}` : Math.abs(Math.round(rd / 30.4375) * 30.4375 - rd) <= 1 ? `${Math.round(rd / 30.4375)} months` : `${rd} days`;
   loadRecipients();
-  $('#set-ip').value = settings.dailyLimitPerIp; $('#set-global').value = settings.dailyLimitGlobal;
+  $('#set-ip').value = settings.dailyLimitPerIp; $('#set-global').value = settings.dailyLimitGlobal; $('#set-spend').value = settings.dailySpendLimit ?? 25;
   $('#set-pin').value = settings.priceInputPerM || 0; $('#set-pout').value = settings.priceOutputPerM || 0;
   showPriceState(settings);
   const models = { ...r.models }; if (!models[settings.modelId]) models[settings.modelId] = settings.modelId;
@@ -1369,7 +1370,7 @@ $('#set-save').addEventListener('click', async () => {
     const starters = $$('#set-starters .starter').map((r) => ({ kicker: $('[data-k=kicker]', r).value, text: $('[data-k=text]', r).value, doc: $('[data-k=doc]', r).checked }));
     await api('PUT', '/admin/settings', {
       welcomeText: $('#set-welcome').value, disclaimer: $('#set-disclaimer').value, contactPhone: $('#set-phone').value, privacyNotice: $('#set-privacy').value,
-      starters, dailyLimitPerIp: Number($('#set-ip').value), dailyLimitGlobal: Number($('#set-global').value), modelId: $('#set-model').value === '__other' ? $('#set-model-other').value.trim() : $('#set-model').value, retentionDays: Number($('#set-retention-days').value), fallbackModelId: $('#set-fallback').value,
+      starters, dailyLimitPerIp: Number($('#set-ip').value), dailyLimitGlobal: Number($('#set-global').value), dailySpendLimit: Number($('#set-spend').value), modelId: $('#set-model').value === '__other' ? $('#set-model-other').value.trim() : $('#set-model').value, retentionDays: Number($('#set-retention-days').value), fallbackModelId: $('#set-fallback').value,
       autoPrices: $('#set-autoprice').checked,
       priceInputPerM: Number($('#set-pin').value || 0), priceOutputPerM: Number($('#set-pout').value || 0)
     });

@@ -62,6 +62,8 @@ export function defaultSettings() {
     contactPhone: '1-800-234-9461',
     dailyLimitPerIp: Number(process.env.DAILY_LIMIT_PER_IP || 60),
     dailyLimitGlobal: Number(process.env.DAILY_LIMIT_GLOBAL || 600),
+    // Estimated AI spending per day (US dollars) after which members are turned away until midnight UTC. 0 = no limit.
+    dailySpendLimit: Number(process.env.DAILY_SPEND_LIMIT || 25),
     modelId: process.env.MODEL_ID || 'us.openai.gpt-5.6-terra',
     // Used automatically for one answer if the main model is busy, down or retired. '' = no backup.
     fallbackModelId: process.env.FALLBACK_MODEL_ID ?? 'us.openai.gpt-5.6-luna',
@@ -197,6 +199,11 @@ export async function saveSettings(input, by) {
       if (!Number.isFinite(n) || n < 0 || n > 1000) throw Object.assign(new Error('Prices must be dollars per million tokens, between 0 and 1,000.'), { status: 400 });
       s[k] = Math.round(n * 10000) / 10000;
     }
+  }
+  if ('dailySpendLimit' in input) {
+    const n = Number(input.dailySpendLimit);
+    if (!Number.isFinite(n) || n < 0 || n > 10000) throw Object.assign(new Error('The daily spending limit must be between $0 and $10,000 (0 turns it off).'), { status: 400 });
+    s.dailySpendLimit = Math.round(n * 100) / 100;
   }
   if ('retentionDays' in input) {
     const n = Math.round(Number(input.retentionDays));

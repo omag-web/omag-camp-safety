@@ -12,6 +12,7 @@ on:
       - '!backend/eval/**'
       - 'knowledge/scripts/**'   # the worker image includes the library builder
       - '.dockerignore'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
       site_domain:
@@ -118,6 +119,13 @@ jobs:
         run: |
           # On the very first deploy there is no stack yet: start from the template's defaults.
           aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Parameters' --output json > /tmp/current.json 2>/dev/null || { echo "No stack yet; first deploy."; echo '[]' > /tmp/current.json; }
+          # Ranger's roles get the permissions boundary once the deploy-role stack has created it.
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          if aws iam get-policy --policy-arn "arn:aws:iam::$ACCOUNT:policy/ranger-camp-safety-app-boundary" >/dev/null 2>&1; then
+            export BOUNDARY_ARN="arn:aws:iam::$ACCOUNT:policy/ranger-camp-safety-app-boundary"; echo "Adding permissions boundary $BOUNDARY_ARN"
+          else
+            echo "No ranger-camp-safety-app-boundary policy yet (update the ranger-camp-safety-github-deploy stack to add it)."
+          fi
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
             const current = JSON.parse(readFileSync("/tmp/current.json", "utf8"));
@@ -142,6 +150,14 @@ jobs:
               const i = out.findIndex((x) => x.startsWith(k + "="));
               if (i >= 0) out.splice(i, 1);
               out.push(`${k}="${v}"`);
+            }
+            // Security settings always come from the repo, never from what the stack had before:
+            // AllowedOrigins uses the template default, and the boundary is whatever was found above.
+            const fromRepo = { AllowedOrigins: null, PermissionsBoundaryArn: (process.env.BOUNDARY_ARN || "").trim() };
+            for (const [k, v] of Object.entries(fromRepo)) {
+              const i = out.findIndex((x) => x.startsWith(k + "="));
+              if (i >= 0) out.splice(i, 1);
+              if (v) out.push(`${k}="${v}"`);
             }
             writeFileSync("/tmp/overrides.txt", out.join(" "));
             console.log("Keeping:", current.map((p) => p.ParameterKey).join(", "));

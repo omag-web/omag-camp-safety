@@ -24,6 +24,62 @@ export const hash = (v) => createHash('sha256').update(SALT() + '|' + String(v |
 export const day = (d = new Date()) => d.toISOString().slice(0, 10);
 const epoch = (days) => Math.floor(Date.now() / 1000) + days * 86400;
 
+/* ---------- daily AI spending limit ---------- */
+// What Ranger has spent on the AI model today (estimated from token counts), so a flood of expensive
+// requests can't run up the bill: once today's estimate reaches the limit in Settings, new member
+// questions are turned away until midnight UTC. Prices: Settings if set, else GPT-5.6 Terra's.
+export const DEFAULT_RATES = { in: 2.2, out: 13.2 };   // US dollars per million tokens
+/** Estimated dollars for one answer. Cached input is billed at about a tenth of the normal rate. */
+export function turnCost(usage = {}, prices = {}) {
+  const rin = prices.in || DEFAULT_RATES.in, rout = prices.out || DEFAULT_RATES.out;
+  const input = Math.max(0, (usage.inputTokens || 0) - (usage.cacheReadInputTokens || 0) * 0.9);
+  return (input / 1e6) * rin + ((usage.outputTokens || 0) / 1e6) * rout;
+}
+const SPEND_KEY = () => `RATE#spend#${day()}`;
+export async function addSpend(dollars) {
+  const micro = Math.round(Math.max(0, dollars) * 1e6);
+  if (!micro) return;
+  if (!TABLE()) { const r = await kv.get(SPEND_KEY(), '-'); await kv.put({ pk: SPEND_KEY(), sk: '-', micro: (r?.micro || 0) + micro, expiresAt: epoch(2) }); return; }
+  await db().send(new UpdateCommand({
+    TableName: TABLE(), Key: { pk: SPEND_KEY(), sk: '-' },
+    UpdateExpression: 'ADD micro :m SET expiresAt = if_not_exists(expiresAt, :exp)',
+    ExpressionAttributeValues: { ':m': micro, ':exp': epoch(2) }
+  }));
+}
+/** Dollars spent today (estimate). */
+export async function spentToday() {
+  const r = await kv.get(SPEND_KEY(), '-');
+  return (r?.micro || 0) / 1e6;
+}
+
+/** One more use of a daily counter, refused once it reaches the limit. */
+async function bumpCounter(pk, limit) {
+  try {
+    await db().send(new UpdateCommand({
+      TableName: TABLE(), Key: { pk, sk: '-' },
+      UpdateExpression: 'ADD n :one SET expiresAt = if_not_exists(expiresAt, :exp)',
+      ConditionExpression: 'attribute_not_exists(n) OR n < :lim',
+      ExpressionAttributeValues: { ':one': 1, ':lim': limit, ':exp': epoch(2) }
+    }));
+    return true;
+  } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException') return false;
+    throw e;
+  }
+}
+/** "Talk to OMAG" emails staff, so it's limited: 5 per person and 60 in all per day. */
+export async function checkContactLimit(ip) {
+  if (!TABLE()) return { ok: true };
+  if (!(await bumpCounter(`RATE#contact#${day()}`, 60))) return { ok: false, reason: 'Ranger can’t send more messages today. Please call OMAG directly.' };
+  if (!(await bumpCounter(`RATE#contact#ip#${hash(ip)}#${day()}`, 5))) return { ok: false, reason: 'You’ve sent today’s limit of messages. Please call OMAG directly.' };
+  return { ok: true };
+}
+/** Thumbs up/down: generous, just enough to stop a script from hammering it. */
+export async function checkFeedbackLimit(ip) {
+  if (!TABLE()) return { ok: true };
+  return (await bumpCounter(`RATE#feedback#ip#${hash(ip)}#${day()}`, 300)) ? { ok: true } : { ok: false, reason: 'Too many ratings today.' };
+}
+
 /** Answers to Ranger's own questions per person per day. High, because an interview can run long; it only stops abuse. */
 export const DAILY_ANSWER_LIMIT = 200;
 const questionKey = (q) => hash(`${q?.question || ''}|${(q?.options || []).join('|')}`);
@@ -174,9 +230,13 @@ export async function saveFeedback({ conversationId, turnId, rating, note }) {
 }
 
 export async function saveContact({ conversationId, name, phone, city, form, note, transcript, ip }) {
+  // Saved first, so the note is never lost if the email can't be sent.
+  await storeContact({ conversationId, name, phone, city, form, note, transcript, ip });
   // Emailed to Settings → "Talk to OMAG" messages (or the alerts list until someone confirms there).
+  // Email subjects can't hold line breaks or control characters, so those are flattened.
+  const oneLine = (v, n) => String(v || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
   await notify(
-    `Ranger: ${name || 'a member'}${city ? ` (${String(city).slice(0, 50)})` : ''} asked to talk to OMAG`,
+    `Ranger: ${oneLine(name, 60) || 'a member'}${city ? ` (${oneLine(city, 50)})` : ''} asked to talk to OMAG`,
     [
       'A member used "Talk to OMAG" in Ranger. Please call them back.',
       '',
@@ -195,6 +255,8 @@ export async function saveContact({ conversationId, name, phone, city, form, not
     ].join('\n'),
     'messages'
   );
+}
+async function storeContact({ conversationId, name, phone, city, form, note, transcript, ip }) {
   const now = new Date().toISOString();
   await kv.put({
     pk: `CONTACT#${day()}`,
