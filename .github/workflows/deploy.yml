@@ -121,10 +121,15 @@ jobs:
           aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Parameters' --output json > /tmp/current.json 2>/dev/null || { echo "No stack yet; first deploy."; echo '[]' > /tmp/current.json; }
           # Ranger's roles get the permissions boundary once the deploy-role stack has created it.
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-          if aws iam get-policy --policy-arn "arn:aws:iam::$ACCOUNT:policy/ranger-camp-safety-app-boundary" >/dev/null 2>&1; then
+          if WHY=$(aws iam get-policy --policy-arn "arn:aws:iam::$ACCOUNT:policy/ranger-camp-safety-app-boundary" 2>&1 >/dev/null); then
             export BOUNDARY_ARN="arn:aws:iam::$ACCOUNT:policy/ranger-camp-safety-app-boundary"; echo "Adding permissions boundary $BOUNDARY_ARN"
           else
-            echo "No ranger-camp-safety-app-boundary policy yet (update the ranger-camp-safety-github-deploy stack to add it)."
+            echo "No ranger-camp-safety-app-boundary policy found, so this deploy adds no boundary."
+            echo "AWS said: $WHY"
+            case "$WHY" in
+              *NoSuchEntity*) echo "→ The policy doesn't exist yet: update the ranger-camp-safety-github-deploy stack with deploy/github-deploy-role.yaml (Replace current template), then run this again." ;;
+              *AccessDenied*) echo "→ The deploy role can't read it: the ranger-camp-safety-github-deploy stack is still on the old template. Update it with deploy/github-deploy-role.yaml (Replace current template), then run this again." ;;
+            esac
           fi
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
